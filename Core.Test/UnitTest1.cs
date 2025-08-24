@@ -13,14 +13,17 @@ namespace Core.Test
         public void Test1()
         {
             var kernel = new MiniKernel();
-            kernel.RegisterDevice(new Speaker());
 
-            var usb = new USBStick();
+
             var ruleEngine = new RuleEngine(kernel);
             var manager = new DeviceManager(ruleEngine);
             var scanner = new DeviceScanner(kernel, manager);
 
+            var usb = new USBStick();
+            var speaker = new Speaker();
+            scanner.AddKnownDevice(speaker);
             scanner.AddKnownDevice(usb);
+
 
             ruleEngine.AddRule(new Rule
             {
@@ -28,16 +31,8 @@ namespace Core.Test
                 ProcessName = "MusicPlayback",
                 Steps = new List<ProcessStep>
             {
-                new ProcessStep
-                {
-                    Capability = "read",
-                    Execute = (device, buffer) => (device as IReadableDevice)?.ReadFile(buffer)
-                },
-                new ProcessStep
-                {
-                    Capability = "play",
-                    Execute = (device, buffer) => (device as IPlayableDevice)?.Play(buffer)
-                }
+                new ProcessStep { Capability = "read", ActionName = "read" },
+                new ProcessStep { Capability = "play", ActionName = "play" }
             }
             });
 
@@ -111,12 +106,14 @@ namespace Core.Test
         }
     }
 
-    class Speaker : IPlayableDevice
+    class Speaker : IPlayableDevice, IDetectableDevice
     {
         public string Name => "Speaker";
         public List<string> Capabilities => new List<string> { "play" };
 
         public void Initialize() => Console.WriteLine($"{Name} initialized.");
+
+        public bool IsConnected() => true;
 
         public void Play(MusicBuffer buffer)
         {
@@ -128,11 +125,32 @@ namespace Core.Test
     }
     #endregion
 
+    #region System Call Dispatcher
+    class SystemCallDispatcher
+    {
+        public void Invoke(string action, IDevice device, MusicBuffer buffer)
+        {
+            switch (action)
+            {
+                case "read":
+                    (device as IReadableDevice)?.ReadFile(buffer);
+                    break;
+                case "play":
+                    (device as IPlayableDevice)?.Play(buffer);
+                    break;
+                default:
+                    Console.WriteLine($"[SysCall] Unknown action '{action}'");
+                    break;
+            }
+        }
+    }
+    #endregion
+
     #region Process Step
     class ProcessStep
     {
         public string Capability { get; set; }
-        public Action<IDevice, MusicBuffer> Execute { get; set; }
+        public string ActionName { get; set; }
     }
     #endregion
 
@@ -168,6 +186,8 @@ namespace Core.Test
             : base(name, () =>
             {
                 var buffer = kernel.GetBuffer();
+                var dispatcher = kernel.GetDispatcher();
+
                 foreach (var step in steps)
                 {
                     var device = kernel.GetDeviceByCapability(step.Capability);
@@ -176,7 +196,8 @@ namespace Core.Test
                         Console.WriteLine($"[DynamicProcess] No device found for capability '{step.Capability}'");
                         return;
                     }
-                    step.Execute(device, buffer);
+
+                    dispatcher.Invoke(step.ActionName, device, buffer);
                 }
             })
         { }
@@ -186,9 +207,10 @@ namespace Core.Test
     #region Kernel
     class MiniKernel
     {
-        private Dictionary<string, IDevice> devices = new Dictionary<string, IDevice>();
-        private Dictionary<string, List<IDevice>> capabilityMap = new Dictionary<string, List<IDevice>>();
-        private MusicBuffer buffer = new MusicBuffer();
+        private Dictionary<string, IDevice> devices = new();
+        private Dictionary<string, List<IDevice>> capabilityMap = new();
+        private MusicBuffer buffer = new();
+        private SystemCallDispatcher dispatcher = new();
 
         public void RegisterDevice(IDevice device)
         {
@@ -212,17 +234,13 @@ namespace Core.Test
             }
         }
 
-        public IDevice GetDeviceByCapability(string capability)
-        {
-            return capabilityMap.ContainsKey(capability) ? capabilityMap[capability][0] : null;
-        }
+        public IDevice GetDeviceByCapability(string capability) =>
+            capabilityMap.ContainsKey(capability) ? capabilityMap[capability][0] : null;
 
         public MusicBuffer GetBuffer() => buffer;
+        public SystemCallDispatcher GetDispatcher() => dispatcher;
 
-        public void LaunchProcess(Process process)
-        {
-            process.Start();
-        }
+        public void LaunchProcess(Process process) => process.Start();
     }
     #endregion
 
@@ -232,7 +250,7 @@ namespace Core.Test
         public string DeviceName { get; set; }
         public string FileType { get; set; }
         public string DeviceClass { get; set; }
-        public Dictionary<string, string> Metadata { get; set; } = new Dictionary<string, string>();
+        public Dictionary<string, string> Metadata { get; set; } = new();
     }
     #endregion
 
@@ -246,7 +264,7 @@ namespace Core.Test
 
     class RuleEngine
     {
-        private List<Rule> rules = new List<Rule>();
+        private List<Rule> rules = new();
         private MiniKernel kernel;
 
         public RuleEngine(MiniKernel kernel)
@@ -302,7 +320,7 @@ namespace Core.Test
     #region Device Scanner
     class DeviceScanner
     {
-        private List<IDetectableDevice> knownDevices = new List<IDetectableDevice>();
+        private List<IDetectableDevice> knownDevices = new();
         private MiniKernel kernel;
         private DeviceManager manager;
 
@@ -331,4 +349,5 @@ namespace Core.Test
         }
     }
     #endregion
+
 }
