@@ -13,18 +13,24 @@ namespace Core.Test
         public void Test1()
         {
             var kernel = new MiniKernel();
-
-            kernel.RegisterDevice(new USBStick());
             kernel.RegisterDevice(new Speaker());
 
-            kernel.CreateMusicProcess("MusicPlayback", "USBStick", "Speaker");
+            var manager = new DeviceManager(kernel);
 
-            kernel.Boot();
+            var scanner = new DeviceScanner(kernel, manager);
+            var usb = new USBStick();
+
+            scanner.AddKnownDevice(usb);
+
+            // Simulate USB plug-in
+            usb.Connect();
+
+            // Scan for devices and trigger event
+            scanner.Scan();
 
             Assert.Pass();
         }
     }
-
     #region Shared Buffer
     class MusicBuffer
     {
@@ -60,13 +66,22 @@ namespace Core.Test
     {
         void Play(MusicBuffer buffer);
     }
+
+    interface IDetectableDevice : IDevice
+    {
+        bool IsConnected();
+    }
     #endregion
 
     #region Devices
-    class USBStick : IReadableDevice
+    class USBStick : IReadableDevice, IDetectableDevice
     {
         public string Name => "USBStick";
+        private bool connected = false;
+
         public void Initialize() => Console.WriteLine($"{Name} initialized.");
+        public void Connect() => connected = true;
+        public bool IsConnected() => connected;
 
         public void ReadFile(MusicBuffer buffer)
         {
@@ -104,16 +119,14 @@ namespace Core.Test
             Task = task;
         }
 
-        public void Run()
+        public void Start()
         {
-            Console.WriteLine($"\n[Process: {Name}] Starting on thread {Thread.CurrentThread.ManagedThreadId}...");
-            Task.Invoke();
-            Console.WriteLine($"[Process: {Name}] Finished.");
-        }
-
-        public void StartThreaded()
-        {
-            Thread thread = new Thread(new ThreadStart(Run));
+            Thread thread = new Thread(() =>
+            {
+                Console.WriteLine($"\n[Process: {Name}] Starting on thread {Thread.CurrentThread.ManagedThreadId}...");
+                Task.Invoke();
+                Console.WriteLine($"[Process: {Name}] Finished.");
+            });
             thread.Start();
         }
     }
@@ -132,33 +145,110 @@ namespace Core.Test
             devices[device.Name] = device;
         }
 
-        public void CreateMusicProcess(string processName, string readerName, string playerName)
+        public void RegisterDetectedDevice(IDevice device)
         {
-            var reader = devices[readerName] as IReadableDevice;
-            var player = devices[playerName] as IPlayableDevice;
+            if (!devices.ContainsKey(device.Name))
+            {
+                RegisterDevice(device);
+            }
+        }
+
+        public IDevice GetDevice(string name) => devices.ContainsKey(name) ? devices[name] : null;
+        public MusicBuffer GetBuffer() => buffer;
+
+        public void LaunchProcess(Process process)
+        {
+            processes.Add(process);
+            process.Start();
+        }
+    }
+    #endregion
+
+    #region Process Factory
+    class ProcessFactory
+    {
+        private MiniKernel kernel;
+
+        public ProcessFactory(MiniKernel kernel)
+        {
+            this.kernel = kernel;
+        }
+
+        public Process CreateMusicPlaybackProcess(string readerName, string playerName)
+        {
+            var reader = kernel.GetDevice(readerName) as IReadableDevice;
+            var player = kernel.GetDevice(playerName) as IPlayableDevice;
+            var buffer = kernel.GetBuffer();
 
             if (reader == null || player == null)
             {
-                Console.WriteLine($"[Kernel] Cannot create process '{processName}': device type mismatch.");
-                return;
+                Console.WriteLine("[Factory] Invalid device types for music playback.");
+                return null;
             }
 
-            Action task = () =>
+            return new Process("MusicPlayback", () =>
             {
                 reader.ReadFile(buffer);
                 player.Play(buffer);
-            };
+            });
+        }
+    }
+    #endregion
 
-            processes.Add(new Process(processName, task));
+    #region Device Manager
+    class DeviceManager
+    {
+        private MiniKernel kernel;
+        private ProcessFactory factory;
+
+        public DeviceManager(MiniKernel kernel)
+        {
+            this.kernel = kernel;
+            this.factory = new ProcessFactory(kernel);
         }
 
-        public void Boot()
+        public void OnDeviceDetected(string deviceName, string fileType)
         {
-            Console.WriteLine("\n🧠 Kernel booting with abstracted process model...\n");
+            Console.WriteLine($"\n[Event] Device '{deviceName}' detected with file type '{fileType}'");
 
-            foreach (var process in processes)
+            if (fileType == "music")
             {
-                process.StartThreaded();
+                var process = factory.CreateMusicPlaybackProcess(deviceName, "Speaker");
+                if (process != null)
+                    kernel.LaunchProcess(process);
+            }
+        }
+    }
+    #endregion
+
+    #region Device Scanner
+    class DeviceScanner
+    {
+        private List<IDetectableDevice> knownDevices = new List<IDetectableDevice>();
+        private MiniKernel kernel;
+        private DeviceManager manager;
+
+        public DeviceScanner(MiniKernel kernel, DeviceManager manager)
+        {
+            this.kernel = kernel;
+            this.manager = manager;
+        }
+
+        public void AddKnownDevice(IDetectableDevice device)
+        {
+            knownDevices.Add(device);
+        }
+
+        public void Scan()
+        {
+            foreach (var device in knownDevices)
+            {
+                if (device.IsConnected())
+                {
+                    Console.WriteLine($"\n[Scanner] Detected device: {device.Name}");
+                    kernel.RegisterDetectedDevice(device);
+                    manager.OnDeviceDetected(device.Name, "music");
+                }
             }
         }
     }
