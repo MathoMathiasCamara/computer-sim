@@ -1,4 +1,6 @@
-﻿namespace Core.Test
+﻿using System.Collections.Concurrent;
+
+namespace Core.Test
 {
     public class Tests
     {
@@ -11,106 +13,81 @@
         public void Test1()
         {
             var kernel = new MiniKernel();
-            var syscall = kernel.GetSyscall();
 
-            // Simulate reading from USB and playing music concurrently
-            kernel.AddProcess("ReadMusicFile", () => syscall.Invoke("USBStick", "ReadFile"));
-            kernel.AddProcess("PlayMusic", () => syscall.Invoke("Speaker", "Play", "Beethoven Symphony No.9"));
+            kernel.RegisterDevice(new USBStick());
+            kernel.RegisterDevice(new Speaker());
 
-            kernel.RunConcurrent();
+            kernel.CreateMusicProcess("MusicPlayback", "USBStick", "Speaker");
+
+            kernel.Boot();
 
             Assert.Pass();
         }
     }
 
-    #region Devices
-    interface IDevice
+    #region Shared Buffer
+    class MusicBuffer
     {
-        string Name { get; }
-        List<string> SupportedActions { get; }
-        void Initialize();
-        void PerformAction(string action, string data = null);
-    }
+        private BlockingCollection<string> buffer = new BlockingCollection<string>(1);
 
-    class USBStick : IDevice
-    {
-        public string Name => "USBStick";
-        public List<string> SupportedActions => new List<string> { "ReadFile" };
-
-        public void Initialize() => Console.WriteLine($"{Name} initialized.");
-
-        public void PerformAction(string action, string data = null)
+        public void Write(string data)
         {
-            if (action == "ReadFile")
-            {
-                Console.WriteLine($"{Name} reading music file...");
-                Thread.Sleep(1000); // Simulate read delay
-                Console.WriteLine($"{Name} finished reading file.");
-            }
-            else Console.WriteLine($"{Name} cannot perform '{action}'.");
+            Console.WriteLine("[Buffer] Writing music data...");
+            buffer.Add(data);
         }
-    }
 
-    class Speaker : IDevice
-    {
-        public string Name => "Speaker";
-        public List<string> SupportedActions => new List<string> { "Play" };
-
-        public void Initialize() => Console.WriteLine($"{Name} initialized.");
-
-        public void PerformAction(string action, string data = null)
+        public string Read()
         {
-            if (action == "Play")
-            {
-                Console.WriteLine($"{Name} playing music: 🎵 {data}");
-                Thread.Sleep(1500); // Simulate playback
-                Console.WriteLine($"{Name} finished playing.");
-            }
-            else Console.WriteLine($"{Name} cannot perform '{action}'.");
+            Console.WriteLine("[Buffer] Waiting for music data...");
+            return buffer.Take();
         }
     }
     #endregion
 
-    #region Registry & System Calls
-    class DeviceRegistry
+    #region Device Interfaces
+    interface IDevice
     {
-        private Dictionary<string, IDevice> devices = new Dictionary<string, IDevice>();
-
-        public void RegisterDevice(IDevice device)
-        {
-            device.Initialize();
-            devices[device.Name] = device;
-        }
-
-        public IDevice GetDevice(string name) => devices.ContainsKey(name) ? devices[name] : null;
+        string Name { get; }
+        void Initialize();
     }
 
-    class SystemCallHandler
+    interface IReadableDevice : IDevice
     {
-        private DeviceRegistry registry;
+        void ReadFile(MusicBuffer buffer);
+    }
 
-        public SystemCallHandler(DeviceRegistry registry)
+    interface IPlayableDevice : IDevice
+    {
+        void Play(MusicBuffer buffer);
+    }
+    #endregion
+
+    #region Devices
+    class USBStick : IReadableDevice
+    {
+        public string Name => "USBStick";
+        public void Initialize() => Console.WriteLine($"{Name} initialized.");
+
+        public void ReadFile(MusicBuffer buffer)
         {
-            this.registry = registry;
+            Console.WriteLine("[USBStick] Reading music file...");
+            Thread.Sleep(1000);
+            buffer.Write("🎵 Beethoven Symphony No.9");
+            Console.WriteLine("[USBStick] File read complete.");
         }
+    }
 
-        public void Invoke(string deviceName, string action, string data = null)
+    class Speaker : IPlayableDevice
+    {
+        public string Name => "Speaker";
+        public void Initialize() => Console.WriteLine($"{Name} initialized.");
+
+        public void Play(MusicBuffer buffer)
         {
-            var device = registry.GetDevice(deviceName);
-            if (device == null)
-            {
-                Console.WriteLine($"[System Call] Device '{deviceName}' not found.");
-                return;
-            }
-
-            if (!device.SupportedActions.Contains(action))
-            {
-                Console.WriteLine($"[System Call] Action '{action}' not supported by '{deviceName}'.");
-                return;
-            }
-
-            Console.WriteLine($"[System Call] Invoking '{action}' on '{deviceName}'...");
-            device.PerformAction(action, data);
+            string music = buffer.Read();
+            Console.WriteLine($"[Speaker] Playing: {music}");
+            Thread.Sleep(1500);
+            Console.WriteLine("[Speaker] Playback finished.");
         }
     }
     #endregion
@@ -145,32 +122,45 @@
     #region Kernel
     class MiniKernel
     {
+        private Dictionary<string, IDevice> devices = new Dictionary<string, IDevice>();
         private List<Process> processes = new List<Process>();
-        private DeviceRegistry registry = new DeviceRegistry();
-        private SystemCallHandler syscall;
+        private MusicBuffer buffer = new MusicBuffer();
 
-        public MiniKernel()
+        public void RegisterDevice(IDevice device)
         {
-            registry.RegisterDevice(new USBStick());
-            registry.RegisterDevice(new Speaker());
-            syscall = new SystemCallHandler(registry);
+            device.Initialize();
+            devices[device.Name] = device;
         }
 
-        public void AddProcess(string name, Action task)
+        public void CreateMusicProcess(string processName, string readerName, string playerName)
         {
-            processes.Add(new Process(name, task));
+            var reader = devices[readerName] as IReadableDevice;
+            var player = devices[playerName] as IPlayableDevice;
+
+            if (reader == null || player == null)
+            {
+                Console.WriteLine($"[Kernel] Cannot create process '{processName}': device type mismatch.");
+                return;
+            }
+
+            Action task = () =>
+            {
+                reader.ReadFile(buffer);
+                player.Play(buffer);
+            };
+
+            processes.Add(new Process(processName, task));
         }
 
-        public void RunConcurrent()
+        public void Boot()
         {
-            Console.WriteLine("\n🧠 Mini Kernel Booting with Threads...\n");
+            Console.WriteLine("\n🧠 Kernel booting with abstracted process model...\n");
+
             foreach (var process in processes)
             {
                 process.StartThreaded();
             }
         }
-
-        public SystemCallHandler GetSyscall() => syscall;
     }
     #endregion
 
