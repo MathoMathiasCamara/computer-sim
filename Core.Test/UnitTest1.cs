@@ -16,8 +16,7 @@ namespace Core.Test
             kernel.RegisterDevice(new Speaker());
 
             var usb = new USBStick();
-            var factory = new ProcessFactory(kernel);
-            var ruleEngine = new RuleEngine(factory, kernel);
+            var ruleEngine = new RuleEngine(kernel);
             var manager = new DeviceManager(ruleEngine);
             var scanner = new DeviceScanner(kernel, manager);
 
@@ -26,7 +25,20 @@ namespace Core.Test
             ruleEngine.AddRule(new Rule
             {
                 Match = (e) => e.DeviceClass == "Storage" && e.FileType == "music",
-                ProcessType = "MusicPlayback"
+                ProcessName = "MusicPlayback",
+                Steps = new List<ProcessStep>
+            {
+                new ProcessStep
+                {
+                    Capability = "read",
+                    Execute = (device, buffer) => (device as IReadableDevice)?.ReadFile(buffer)
+                },
+                new ProcessStep
+                {
+                    Capability = "play",
+                    Execute = (device, buffer) => (device as IPlayableDevice)?.Play(buffer)
+                }
+            }
             });
 
             usb.Connect();
@@ -116,11 +128,19 @@ namespace Core.Test
     }
     #endregion
 
+    #region Process Step
+    class ProcessStep
+    {
+        public string Capability { get; set; }
+        public Action<IDevice, MusicBuffer> Execute { get; set; }
+    }
+    #endregion
+
     #region Process
     class Process
     {
         public string Name { get; }
-        private Action Task;
+        protected Action Task;
 
         public Process(string name, Action task)
         {
@@ -141,12 +161,33 @@ namespace Core.Test
     }
     #endregion
 
+    #region Dynamic Process
+    class DynamicProcess : Process
+    {
+        public DynamicProcess(string name, List<ProcessStep> steps, MiniKernel kernel)
+            : base(name, () =>
+            {
+                var buffer = kernel.GetBuffer();
+                foreach (var step in steps)
+                {
+                    var device = kernel.GetDeviceByCapability(step.Capability);
+                    if (device == null)
+                    {
+                        Console.WriteLine($"[DynamicProcess] No device found for capability '{step.Capability}'");
+                        return;
+                    }
+                    step.Execute(device, buffer);
+                }
+            })
+        { }
+    }
+    #endregion
+
     #region Kernel
     class MiniKernel
     {
         private Dictionary<string, IDevice> devices = new Dictionary<string, IDevice>();
         private Dictionary<string, List<IDevice>> capabilityMap = new Dictionary<string, List<IDevice>>();
-        private List<Process> processes = new List<Process>();
         private MusicBuffer buffer = new MusicBuffer();
 
         public void RegisterDevice(IDevice device)
@@ -180,7 +221,6 @@ namespace Core.Test
 
         public void LaunchProcess(Process process)
         {
-            processes.Add(process);
             process.Start();
         }
     }
@@ -200,18 +240,17 @@ namespace Core.Test
     class Rule
     {
         public Func<DeviceEvent, bool> Match { get; set; }
-        public string ProcessType { get; set; }
+        public List<ProcessStep> Steps { get; set; }
+        public string ProcessName { get; set; }
     }
 
     class RuleEngine
     {
         private List<Rule> rules = new List<Rule>();
-        private ProcessFactory factory;
         private MiniKernel kernel;
 
-        public RuleEngine(ProcessFactory factory, MiniKernel kernel)
+        public RuleEngine(MiniKernel kernel)
         {
-            this.factory = factory;
             this.kernel = kernel;
         }
 
@@ -226,52 +265,10 @@ namespace Core.Test
             {
                 if (rule.Match(deviceEvent))
                 {
-                    var process = factory.CreateProcess(rule.ProcessType);
-                    if (process != null)
-                    {
-                        kernel.LaunchProcess(process);
-                    }
+                    var process = new DynamicProcess(rule.ProcessName, rule.Steps, kernel);
+                    kernel.LaunchProcess(process);
                     break;
                 }
-            }
-        }
-    }
-    #endregion
-
-    #region Process Factory
-    class ProcessFactory
-    {
-        private MiniKernel kernel;
-
-        public ProcessFactory(MiniKernel kernel)
-        {
-            this.kernel = kernel;
-        }
-
-        public Process CreateProcess(string processType)
-        {
-            switch (processType)
-            {
-                case "MusicPlayback":
-                    var reader = kernel.GetDeviceByCapability("read") as IReadableDevice;
-                    var player = kernel.GetDeviceByCapability("play") as IPlayableDevice;
-                    var buffer = kernel.GetBuffer();
-
-                    if (reader == null || player == null)
-                    {
-                        Console.WriteLine("[Factory] No devices found with required capabilities.");
-                        return null;
-                    }
-
-                    return new Process("MusicPlayback", () =>
-                    {
-                        reader.ReadFile(buffer);
-                        player.Play(buffer);
-                    });
-
-                default:
-                    Console.WriteLine($"[Factory] Unknown process type: {processType}");
-                    return null;
             }
         }
     }
@@ -334,5 +331,4 @@ namespace Core.Test
         }
     }
     #endregion
-
 }
