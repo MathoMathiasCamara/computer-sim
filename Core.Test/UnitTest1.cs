@@ -23,24 +23,19 @@ namespace Core.Test
 
             scanner.AddKnownDevice(usb);
 
-            // Define rule: if device is storage and file type is music → launch MusicPlayback
             ruleEngine.AddRule(new Rule
             {
                 Match = (e) => e.DeviceClass == "Storage" && e.FileType == "music",
                 ProcessType = "MusicPlayback"
             });
 
-            // Simulate USB plug-in
             usb.Connect();
-
-            // Scan for devices and trigger rule evaluation
             scanner.Scan();
-
-
 
             Assert.Pass();
         }
     }
+
     #region Shared Buffer
     class MusicBuffer
     {
@@ -65,6 +60,7 @@ namespace Core.Test
     {
         string Name { get; }
         void Initialize();
+        List<string> Capabilities { get; }
     }
 
     interface IReadableDevice : IDevice
@@ -87,6 +83,7 @@ namespace Core.Test
     class USBStick : IReadableDevice, IDetectableDevice
     {
         public string Name => "USBStick";
+        public List<string> Capabilities => new List<string> { "read" };
         private bool connected = false;
 
         public void Initialize() => Console.WriteLine($"{Name} initialized.");
@@ -105,6 +102,8 @@ namespace Core.Test
     class Speaker : IPlayableDevice
     {
         public string Name => "Speaker";
+        public List<string> Capabilities => new List<string> { "play" };
+
         public void Initialize() => Console.WriteLine($"{Name} initialized.");
 
         public void Play(MusicBuffer buffer)
@@ -146,6 +145,7 @@ namespace Core.Test
     class MiniKernel
     {
         private Dictionary<string, IDevice> devices = new Dictionary<string, IDevice>();
+        private Dictionary<string, List<IDevice>> capabilityMap = new Dictionary<string, List<IDevice>>();
         private List<Process> processes = new List<Process>();
         private MusicBuffer buffer = new MusicBuffer();
 
@@ -153,6 +153,14 @@ namespace Core.Test
         {
             device.Initialize();
             devices[device.Name] = device;
+
+            foreach (var cap in device.Capabilities)
+            {
+                if (!capabilityMap.ContainsKey(cap))
+                    capabilityMap[cap] = new List<IDevice>();
+
+                capabilityMap[cap].Add(device);
+            }
         }
 
         public void RegisterDetectedDevice(IDevice device)
@@ -163,7 +171,11 @@ namespace Core.Test
             }
         }
 
-        public IDevice GetDevice(string name) => devices.ContainsKey(name) ? devices[name] : null;
+        public IDevice GetDeviceByCapability(string capability)
+        {
+            return capabilityMap.ContainsKey(capability) ? capabilityMap[capability][0] : null;
+        }
+
         public MusicBuffer GetBuffer() => buffer;
 
         public void LaunchProcess(Process process)
@@ -214,13 +226,7 @@ namespace Core.Test
             {
                 if (rule.Match(deviceEvent))
                 {
-                    var context = new Dictionary<string, string>
-                {
-                    { "reader", deviceEvent.DeviceName },
-                    { "player", "Speaker" }
-                };
-
-                    var process = factory.CreateProcess(rule.ProcessType, context);
+                    var process = factory.CreateProcess(rule.ProcessType);
                     if (process != null)
                     {
                         kernel.LaunchProcess(process);
@@ -242,18 +248,18 @@ namespace Core.Test
             this.kernel = kernel;
         }
 
-        public Process CreateProcess(string processType, Dictionary<string, string> context)
+        public Process CreateProcess(string processType)
         {
             switch (processType)
             {
                 case "MusicPlayback":
-                    var reader = kernel.GetDevice(context["reader"]) as IReadableDevice;
-                    var player = kernel.GetDevice(context["player"]) as IPlayableDevice;
+                    var reader = kernel.GetDeviceByCapability("read") as IReadableDevice;
+                    var player = kernel.GetDeviceByCapability("play") as IPlayableDevice;
                     var buffer = kernel.GetBuffer();
 
                     if (reader == null || player == null)
                     {
-                        Console.WriteLine("[Factory] Invalid device types for music playback.");
+                        Console.WriteLine("[Factory] No devices found with required capabilities.");
                         return null;
                     }
 
@@ -328,4 +334,5 @@ namespace Core.Test
         }
     }
     #endregion
+
 }
