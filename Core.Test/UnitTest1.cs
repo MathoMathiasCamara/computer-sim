@@ -15,18 +15,28 @@ namespace Core.Test
             var kernel = new MiniKernel();
             kernel.RegisterDevice(new Speaker());
 
-            var manager = new DeviceManager(kernel);
-
-            var scanner = new DeviceScanner(kernel, manager);
             var usb = new USBStick();
+            var factory = new ProcessFactory(kernel);
+            var ruleEngine = new RuleEngine(factory, kernel);
+            var manager = new DeviceManager(ruleEngine);
+            var scanner = new DeviceScanner(kernel, manager);
 
             scanner.AddKnownDevice(usb);
+
+            // Define rule: if device is storage and file type is music → launch MusicPlayback
+            ruleEngine.AddRule(new Rule
+            {
+                Match = (e) => e.DeviceClass == "Storage" && e.FileType == "music",
+                ProcessType = "MusicPlayback"
+            });
 
             // Simulate USB plug-in
             usb.Connect();
 
-            // Scan for devices and trigger event
+            // Scan for devices and trigger rule evaluation
             scanner.Scan();
+
+
 
             Assert.Pass();
         }
@@ -164,6 +174,64 @@ namespace Core.Test
     }
     #endregion
 
+    #region Device Event
+    class DeviceEvent
+    {
+        public string DeviceName { get; set; }
+        public string FileType { get; set; }
+        public string DeviceClass { get; set; }
+        public Dictionary<string, string> Metadata { get; set; } = new Dictionary<string, string>();
+    }
+    #endregion
+
+    #region Rule Engine
+    class Rule
+    {
+        public Func<DeviceEvent, bool> Match { get; set; }
+        public string ProcessType { get; set; }
+    }
+
+    class RuleEngine
+    {
+        private List<Rule> rules = new List<Rule>();
+        private ProcessFactory factory;
+        private MiniKernel kernel;
+
+        public RuleEngine(ProcessFactory factory, MiniKernel kernel)
+        {
+            this.factory = factory;
+            this.kernel = kernel;
+        }
+
+        public void AddRule(Rule rule)
+        {
+            rules.Add(rule);
+        }
+
+        public void Evaluate(DeviceEvent deviceEvent)
+        {
+            foreach (var rule in rules)
+            {
+                if (rule.Match(deviceEvent))
+                {
+                    var context = new Dictionary<string, string>
+                {
+                    { "reader", deviceEvent.DeviceName },
+                    { "player", "Speaker" }
+                };
+
+                    var process = factory.CreateProcess(rule.ProcessType, context);
+                    if (process != null)
+                    {
+                        kernel.LaunchProcess(process);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    #endregion
+
     #region Process Factory
     class ProcessFactory
     {
@@ -174,23 +242,31 @@ namespace Core.Test
             this.kernel = kernel;
         }
 
-        public Process CreateMusicPlaybackProcess(string readerName, string playerName)
+        public Process CreateProcess(string processType, Dictionary<string, string> context)
         {
-            var reader = kernel.GetDevice(readerName) as IReadableDevice;
-            var player = kernel.GetDevice(playerName) as IPlayableDevice;
-            var buffer = kernel.GetBuffer();
-
-            if (reader == null || player == null)
+            switch (processType)
             {
-                Console.WriteLine("[Factory] Invalid device types for music playback.");
-                return null;
+                case "MusicPlayback":
+                    var reader = kernel.GetDevice(context["reader"]) as IReadableDevice;
+                    var player = kernel.GetDevice(context["player"]) as IPlayableDevice;
+                    var buffer = kernel.GetBuffer();
+
+                    if (reader == null || player == null)
+                    {
+                        Console.WriteLine("[Factory] Invalid device types for music playback.");
+                        return null;
+                    }
+
+                    return new Process("MusicPlayback", () =>
+                    {
+                        reader.ReadFile(buffer);
+                        player.Play(buffer);
+                    });
+
+                default:
+                    Console.WriteLine($"[Factory] Unknown process type: {processType}");
+                    return null;
             }
-
-            return new Process("MusicPlayback", () =>
-            {
-                reader.ReadFile(buffer);
-                player.Play(buffer);
-            });
         }
     }
     #endregion
@@ -198,25 +274,24 @@ namespace Core.Test
     #region Device Manager
     class DeviceManager
     {
-        private MiniKernel kernel;
-        private ProcessFactory factory;
+        private RuleEngine ruleEngine;
 
-        public DeviceManager(MiniKernel kernel)
+        public DeviceManager(RuleEngine ruleEngine)
         {
-            this.kernel = kernel;
-            this.factory = new ProcessFactory(kernel);
+            this.ruleEngine = ruleEngine;
         }
 
         public void OnDeviceDetected(string deviceName, string fileType)
         {
-            Console.WriteLine($"\n[Event] Device '{deviceName}' detected with file type '{fileType}'");
-
-            if (fileType == "music")
+            var deviceEvent = new DeviceEvent
             {
-                var process = factory.CreateMusicPlaybackProcess(deviceName, "Speaker");
-                if (process != null)
-                    kernel.LaunchProcess(process);
-            }
+                DeviceName = deviceName,
+                FileType = fileType,
+                DeviceClass = "Storage",
+                Metadata = new Dictionary<string, string> { { "format", "mp3" } }
+            };
+
+            ruleEngine.Evaluate(deviceEvent);
         }
     }
     #endregion
@@ -253,5 +328,4 @@ namespace Core.Test
         }
     }
     #endregion
-
 }
